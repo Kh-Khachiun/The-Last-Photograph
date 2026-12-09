@@ -1,17 +1,7 @@
-"""
-voice.py — optional spoken dialogue using the computer's own text-to-speech
-voices (offline; on Windows these are the built-in voices such as David and Zira).
+import sys
 
-AI DISCLOSURE: Written by Claude (Anthropic) at Khachiun's request on
-2026-11-30. Needs the optional library pyttsx3:  py -m pip install pyttsx3
-If pyttsx3 or a voice is missing, the game simply runs without voices.
-
-Speech runs in its own thread so the game never freezes while someone talks.
-If several lines are queued, only the newest is spoken.
-"""
-
-import queue
-import threading
+ASYNC = 1   # SAPI flag: return immediately, speak in the background
+PURGE = 2   # SAPI flag: stop the line that is currently being spoken
 
 # speaker -> (wants a female voice?, words per minute)
 SPEAKERS = {
@@ -25,60 +15,56 @@ SPEAKERS = {
 FEMALE_HINTS = ("zira", "hazel", "susan", "female", "eva", "helena", "linda", "catherine")
 
 
+def sapi_rate(words_per_minute):
+    """SAPI speed goes from -10 (slow) to 10 (fast); 0 is about 160 words per minute."""
+    return max(-10, min(10, round((words_per_minute - 160) / 10)))
+
+
 class Voice:
     def __init__(self):
         self.enabled = True
         self.available = False
-        self._queue = queue.Queue()
-        try:
-            import pyttsx3
-        except Exception:
+        self.engine = None
+        if sys.platform != "win32":
             return
-        self.available = True
-        threading.Thread(target=self._run, args=(pyttsx3,), daemon=True).start()
+        try:
+            import comtypes.client
+            self.engine = comtypes.client.CreateObject("SAPI.SpVoice")
+            self.female, self.male = self._pick_voices()
+            self.available = True
+        except Exception as error:               # no comtypes or no speech engine
+            print("Voices off:", error)
+
+    def _pick_voices(self):
+        voices = list(self.engine.GetVoices())
+        female = [v for v in voices if any(h in v.GetDescription().lower() for h in FEMALE_HINTS)]
+        male = [v for v in voices if v not in female]
+        default = voices[0] if voices else None
+        return (female[0] if female else default), (male[0] if male else default)
 
     def say(self, text, speaker="narrator"):
-        if self.available and self.enabled and text.strip():
-            self._queue.put((text, speaker))
+        if not (self.available and self.enabled and text.strip()):
+            return
+        wants_female, wpm = SPEAKERS.get(speaker, SPEAKERS["narrator"])
+        try:
+            voice = self.female if wants_female else self.male
+            if voice is not None:
+                self.engine.Voice = voice
+            self.engine.Rate = sapi_rate(wpm)
+            self.engine.Speak(text, ASYNC | PURGE)
+        except Exception as error:                # skip this line, keep trying later ones
+            print("Could not speak a line:", error)
+
+    def stop(self):
+        """Cut off the current line."""
+        if self.available:
+            try:
+                self.engine.Speak("", ASYNC | PURGE)
+            except Exception:
+                pass
 
     def toggle(self):
         """V key: voices on or off."""
         self.enabled = not self.enabled
-
-    def _pick_voices(self, engine):
-        voices = engine.getProperty("voices") or []
-        female = [v for v in voices if any(h in (v.name or "").lower() for h in FEMALE_HINTS)]
-        male = [v for v in voices if v not in female]
-        fallback = voices[0].id if voices else None
-        return ((female[0].id if female else fallback), (male[0].id if male else fallback))
-
-    def _run(self, pyttsx3):
-        try:
-            try:
-                import comtypes                       # Windows: COM must start in this thread
-                comtypes.CoInitialize()
-            except Exception:
-                pass
-            engine = pyttsx3.init()
-            female_id, male_id = self._pick_voices(engine)
-        except Exception:
-            self.available = False
-            return
-        while True:
-            item = self._queue.get()
-            while not self._queue.empty():           # skip lines the player clicked past
-                item = self._queue.get_nowait()
-            if not self.enabled:
-                continue
-            text, speaker = item
-            wants_female, rate = SPEAKERS.get(speaker, SPEAKERS["narrator"])
-            try:
-                voice_id = female_id if wants_female else male_id
-                if voice_id:
-                    engine.setProperty("voice", voice_id)
-                engine.setProperty("rate", rate)
-                engine.say(text)
-                engine.runAndWait()
-            except Exception:
-                self.available = False
-                return
+        if not self.enabled:
+            self.stop()
