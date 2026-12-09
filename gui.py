@@ -45,8 +45,13 @@ def wrap(text, fnt, width):
     return lines
 
 
-def draw_text(surf, text, fnt, colour, pos, width=None, gap=4, max_lines=None):
-    """Draw (wrapped) text; return the y coordinate below the last line."""
+def draw_text(surf, text, fnt, colour, pos, width=None, gap=4, max_lines=None, start_ms=None, cps=40):
+    """Draw (wrapped) text; return the y below the last line.
+    If start_ms is given, reveal text over time at cps chars/second."""
+    if start_ms is not None:
+        elapsed = pygame.time.get_ticks() - start_ms   # ms since line began
+        shown = int(elapsed / 1000 * cps)              # chars to show so far
+        text = text[:shown]
     x, y = pos
     lines = wrap(text, fnt, width) if width else [text]
     if max_lines and len(lines) > max_lines:
